@@ -1,0 +1,26 @@
+# Secrets & local config
+.env
+
+# Runtime data & student PII (NEVER commit)
+data/
+uploads/
+screenshots/
+*.jsonl
+*.csv
+
+# Media & sample photos
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.heic
+
+# Python / Node / Test caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/

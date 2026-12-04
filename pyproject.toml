@@ -1,0 +1,9 @@
+[project]
+name = "umt-admission-tool"
+version = "0.1.0"
+description = "Human-in-the-loop handwritten form OCR and Microsoft Forms auto-fill tool"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

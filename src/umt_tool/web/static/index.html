@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UMT Nhập Liệu Tuyển Sinh 2027</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261205_4" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">UMT 2027</div>
+      <div>
+        <h1>Trợ Lý Nhập Liệu Phiếu Tuyển Sinh</h1>
+        <p class="subtitle">Chụp ảnh phiếu tay → AI trích xuất → Bạn kiểm tra → Tự động điền Microsoft Form</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="session-pill" id="sessionPill">CTV: Chưa đặt</div>
+      <a class="btn btn-secondary" id="msFormLink" href="#" target="_blank" rel="noopener">Mở MS Form gốc</a>
+      <button class="btn btn-secondary" id="btnHistory" type="button">Lịch sử đã gửi (<span id="historyCount">0</span>)</button>
+      <button class="btn btn-primary" id="btnSettings" type="button">Cài đặt phiên & API</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Panel: Queue & Original Photo Viewer -->
+    <section class="panel left-panel">
+      <div class="upload-box" id="uploadBox">
+        <input type="file" id="fileInput" accept="image/*" multiple hidden />
+        <div class="upload-row">
+          <button class="btn btn-primary" id="btnUpload" type="button">+ Tải ảnh phiếu chụp</button>
+          <button class="btn btn-secondary" id="btnNewManual" type="button">+ Tạo phiếu trống / Dán JSON</button>
+        </div>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="chkAutoOcr" checked />
+          <span>Tự động dùng AI đọc ngay khi tải ảnh lên</span>
+        </label>
+        <p class="muted small" id="ocrModeHint"></p>
+      </div>
+
+      <div class="queue-section">
+        <div class="section-header">
+          <h2>Danh sách phiếu (<span id="queueCount">0</span>)</h2>
+        </div>
+        <div class="queue-list" id="queueList"></div>
+      </div>
+
+      <div class="viewer-section">
+        <div class="section-header">
+          <h2>Ảnh phiếu gốc</h2>
+          <div class="viewer-tools">
+            <button class="btn btn-sm" id="btnRotateLeft" type="button" title="Xoay trái 90°">↺ Xoay trái</button>
+            <button class="btn btn-sm" id="btnRotateRight" type="button" title="Xoay phải 90°">↻ Xoay phải</button>
+            <button class="btn btn-sm" id="btnZoomOut" type="button">−</button>
+            <span id="zoomLabel" class="small">100%</span>
+            <button class="btn btn-sm" id="btnZoomIn" type="button">+</button>
+            <button class="btn btn-sm btn-accent" id="btnRunOcr" type="button">AI đọc lại ảnh</button>
+          </div>
+        </div>
+        <div class="image-stage" id="imageStage">
+          <div class="empty-state" id="imageEmpty">Chọn hoặc tải lên ảnh phiếu để đối chiếu</div>
+          <img id="previewImage" alt="Ảnh phiếu viết tay" hidden />
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Panel: 15-Field Verification Form & Approval Gate -->
+    <section class="panel right-panel">
+      <div class="section-header">
+        <div>
+          <h2 id="activeItemTitle">Chưa chọn phiếu</h2>
+          <p class="muted small" id="activeItemMeta"></p>
+        </div>
+        <div class="header-tools">
+          <button class="btn btn-sm btn-secondary" id="btnPasteJson" type="button">Dán JSON từ Antigravity</button>
+          <button class="btn btn-sm btn-danger-outline" id="btnDeleteItem" type="button">Xóa phiếu</button>
+        </div>
+      </div>
+
+      <div id="alertsArea" class="alerts-area"></div>
+
+      <form id="reviewForm" class="review-form">
+        <div id="formFieldsContainer" class="fields-grid"></div>
+      </form>
+
+      <div class="approval-gate">
+        <div class="gate-header">
+          <strong>Cổng kiểm tra bắt buộc trước khi điền / gửi</strong>
+          <span id="validationBadge" class="status-badge">Chưa có phiếu</span>
+        </div>
+
+        <label class="confirm-checkbox">
+          <input type="checkbox" id="chkHumanConfirmed" />
+          <span>Tôi đã đối chiếu trực tiếp với ảnh phiếu gốc và xác nhận thông tin 15 trường hoàn toàn chính xác.</span>
+        </label>
+
+        <div class="gate-actions">
+          <button class="btn btn-secondary" id="btnSaveDraft" type="button">Lưu chỉnh sửa</button>
+          <button class="btn btn-warning" id="btnPreviewForm" type="button">Điền thử lên Form (Không gửi)</button>
+          <button class="btn btn-success" id="btnSubmitForm" type="button" disabled>Xác nhận &amp; Gửi Form</button>
+        </div>
+        <div id="actionStatus" class="action-status"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Settings Modal -->
+  <dialog id="settingsModal" class="modal">
+    <form method="dialog" class="modal-card" id="settingsForm">
+      <div class="modal-header">
+        <h3>Cài đặt phiên nhập liệu &amp; API</h3>
+        <button type="button" class="btn btn-sm" data-close-modal="settingsModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-group">
+          <span>Tên CTV nhập liệu mặc định (Câu 2) *</span>
+          <input type="text" id="setCtvName" placeholder="Ví dụ: Nguyễn Thị Trúc" />
+        </label>
+        <label class="field-group">
+          <span>Ngày nhập liệu mặc định (Câu 1 — để trống để tự lấy hôm nay)</span>
+          <input type="text" id="setDefaultDate" placeholder="dd/mm/yyyy" />
+        </label>
+        <label class="field-group">
+          <span>Tỉnh/TP trường THPT mặc định cho đợt này (Câu 10)</span>
+          <select id="setDefaultProvince"></select>
+        </label>
+        <label class="field-group">
+          <span>Gemini API Key (lưu vào file .env cục bộ; để trống nếu giữ nguyên)</span>
+          <input type="password" id="setApiKey" placeholder="AIza..." autocomplete="off" />
+        </label>
+        <div class="grid-2">
+          <label class="field-group">
+            <span>Model Gemini</span>
+            <select id="setModel">
+              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Mặc định + tự dự phòng Flash-Lite)</option>
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Nhanh, ổn định Free Tier)</option>
+              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Nhẹ, tốc độ cao)</option>
+              <option value="gemini-4-carbon">gemini-4-carbon (Cần gói trả phí)</option>
+            </select>
+          </label>
+          <label class="field-group">
+            <span>Trình duyệt Playwright</span>
+            <select id="setBrowser">
+              <option value="auto">Tự động (Chromium / Edge / Chrome)</option>
+              <option value="msedge">Microsoft Edge</option>
+              <option value="chrome">Google Chrome</option>
+              <option value="chromium">Playwright Chromium</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="settingsModal">Đóng</button>
+        <button type="button" class="btn btn-primary" id="btnSaveSettings">Lưu cài đặt</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- JSON Import Modal -->
+  <dialog id="jsonModal" class="modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Nhập dữ liệu JSON (từ Antigravity Chat)</h3>
+        <button type="button" class="btn btn-sm" data-close-modal="jsonModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted small">Dán khối JSON kết quả trích xuất từ Antigravity hoặc script CLI vào đây để tự động điền vào bảng kiểm tra.</p>
+        <textarea id="jsonInputArea" rows="12" placeholder='{"student_name": "Phạm Văn Anh", ...}'></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="jsonModal">Hủy</button>
+        <button type="button" class="btn btn-primary" id="btnApplyJson">Áp dụng vào phiếu</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- History Modal -->
+  <dialog id="historyModal" class="modal modal-wide">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Lịch sử các phiếu đã gửi thành công</h3>
+        <div class="header-tools">
+          <a class="btn btn-sm btn-primary" href="/api/submissions/export.csv">Xuất file CSV (Excel)</a>
+          <button type="button" class="btn btn-sm" data-close-modal="historyModal">✕</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div id="historyTableWrap" class="history-wrap"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Preview Result Modal -->
+  <dialog id="previewModal" class="modal modal-wide">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Điền Thử &amp; Chỉnh Sửa Trên Microsoft Form (Không cho Submit)</h3>
+        <button type="button" class="btn btn-sm" data-close-modal="previewModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="alert alert-info" id="previewModalSummary"></div>
+        <div class="preview-split">
+          <div>
+            <h4 class="preview-subtitle">Dữ liệu đã điền &amp; xác minh trên Microsoft Form</h4>
+            <div id="previewFieldsTable" class="history-wrap"></div>
+          </div>
+          <div>
+            <h4 class="preview-subtitle">Form Microsoft điền thử (chỉnh sửa trực tiếp — Submit đã khóa)</h4>
+            <iframe
+              id="previewModalFrame"
+              class="preview-web-frame"
+              style="width:100%;height:560px;display:block;border:1px solid #dce2ea;border-radius:8px;background:#dff1f6;"
+              title="Trang web Microsoft Form đã điền mẫu"
+            ></iframe>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <a class="btn btn-secondary" id="previewOpenWebTabLink" href="#" target="_blank" rel="noopener">Mở trang đã điền toàn màn hình</a>
+        <a class="btn btn-secondary" id="previewOpenOriginalLink" href="#" target="_blank" rel="noopener">Mở MS Form trống ở tab mới</a>
+        <button type="button" class="btn btn-primary" data-close-modal="previewModal">Quay lại để xác nhận / gửi</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/static/app.js?v=20261205_4"></script>
+</body>
+</html>
