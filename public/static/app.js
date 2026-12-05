@@ -470,16 +470,26 @@ async function runCloudOcrForItem(item) {
   const rotatedUrl = await UMTCloud.rotateDataUrl(rawDataUrl, item.rotation_deg || 0);
   const b64 = rotatedUrl.split(",")[1] || "";
   const s = state.meta.settings || {};
-  const data = await api("/api/ocr", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      image_base64: b64,
-      mime_type: "image/jpeg",
-      api_key: state._cfApiKey || "",
-      settings: s,
-    }),
-  });
+  let data;
+  try {
+    data = await api("/api/ocr", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        image_base64: b64,
+        mime_type: "image/jpeg",
+        api_key: state._cfApiKey || "",
+        settings: s,
+      }),
+    });
+  } catch (err) {
+    const msg = String(err?.message || "").toLowerCase();
+    if ((msg.includes("location") || msg.includes("not supported")) && state._cfApiKey) {
+      data = await UMTCloud.directBrowserGeminiOcr(b64, "image/jpeg", state._cfApiKey, s, state.meta);
+    } else {
+      throw err;
+    }
+  }
   item.record = data.record;
   item.inferred_fields = data.inferred_fields || [];
   item.uncertain_fields = data.uncertain_fields || [];

@@ -1,10 +1,34 @@
+import { DurableObject } from "cloudflare:workers";
+
 /**
  * Stateless Cloudflare Worker backend for UMT Admission Auto-Entry Tool.
  * - Serves static UI assets via env.ASSETS
- * - Provides /api/meta, /api/ocr (Gemini Interactions API with store=false),
- *   /api/normalize-json, and /api/preview-web
+ * - Provides /api/meta, /api/ocr (Gemini Interactions API with store=false,
+ *   routed via US-West Durable Object to avoid HKG edge geo-blocks),
+ *   and /api/normalize-json
  * - Stores ZERO student PII on Cloudflare servers.
  */
+
+export class GeminiProxyDO extends DurableObject {
+  async fetch(request) {
+    const body = await request.text();
+    const apiKey = request.headers.get("x-goog-api-key") || "";
+    const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body,
+    });
+    return new Response(resp.body, {
+      status: resp.status,
+      headers: {
+        "Content-Type": resp.headers.get("Content-Type") || "application/json",
+      },
+    });
+  }
+}
 
 const MS_FORM_URL =
   "https://forms.cloud.microsoft/pages/responsepage.aspx?id=V44qZCYzFU-Q7LD4cLpTLBaIHPqpx3ROsI7lDq5vxCxUQUNVWDIyQ1BJMjcyUFhINFM5WDFSMzNTMi4u&route=shorturl";
@@ -407,6 +431,32 @@ function jsonResponse(obj, status = 200) {
   });
 }
 
+async function postGeminiInteraction(env, apiKey, payloadObj, signal) {
+  const bodyStr = JSON.stringify(payloadObj);
+  if (env && env.GEMINI_PROXY_DO) {
+    const id = env.GEMINI_PROXY_DO.idFromName("gemini-wnam-proxy-v1");
+    const stub = env.GEMINI_PROXY_DO.get(id, { locationHint: "wnam" });
+    return await stub.fetch("https://gemini-proxy.internal/v1beta/interactions", {
+      method: "POST",
+      signal,
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: bodyStr,
+    });
+  }
+  return await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+    method: "POST",
+    signal,
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    body: bodyStr,
+  });
+}
+
 async function handleOcr(request, env) {
   const body = await request.json().catch(() => null);
   if (!body || !body.image_base64) {
@@ -432,15 +482,10 @@ async function handleOcr(request, env) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort("timeout"), 30000);
     try {
-      const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-        method: "POST",
-        signal: controller.signal,
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-          "Api-Revision": "2026-05-20",
-        },
-        body: JSON.stringify({
+      const resp = await postGeminiInteraction(
+        env,
+        apiKey,
+        {
           model: candidate,
           system_instruction:
             "Bạn là chuyên gia nhập liệu tuyển sinh UMT tại Việt Nam. Tuyệt đối không bịa dữ liệu: ô nào trống hoặc quá mờ hãy để trống và đưa vào uncertain_fields.",
@@ -458,8 +503,9 @@ async function handleOcr(request, env) {
             schema: PAPER_SCHEMA,
           },
           store: false,
-        }),
-      });
+        },
+        controller.signal
+      );
       clearTimeout(timer);
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {

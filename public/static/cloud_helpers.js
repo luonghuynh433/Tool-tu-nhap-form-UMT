@@ -368,6 +368,89 @@ function buildCsvBlob(submissions, meta) {
   return new Blob(["\uFEFF" + rows.join("\r\n")], { type: "text/csv;charset=utf-8;" });
 }
 
+async function directBrowserGeminiOcr(b64, mimeType, apiKey, settings, meta) {
+  const primaryModel = String(settings?.gemini_model || "gemini-4-hydrogen").trim() || "gemini-4-hydrogen";
+  const candidates = [primaryModel, ...["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"].filter((m) => m !== primaryModel)];
+  const schema = {
+    type: "object",
+    properties: {
+      student_name: { type: "string" },
+      dob: { type: "string" },
+      cccd: { type: "string" },
+      gender: { type: "string" },
+      phone: { type: "string" },
+      email: { type: "string" },
+      raw_school_text: { type: "string" },
+      suggested_province: { type: "string" },
+      class_name: { type: "string" },
+      checked_majors: { type: "array", items: { type: "string" } },
+      scholarship: { type: "string" },
+      uncertain_fields: { type: "array", items: { type: "string" } },
+      detected_rotation_deg: { type: "integer" },
+      handwriting_notes: { type: "string" },
+    },
+    required: ["student_name", "phone", "raw_school_text", "checked_majors"],
+  };
+  const prompt = `Hãy trích xuất toàn bộ dữ liệu từ ảnh chụp phiếu đăng ký tuyển sinh UMT này.
+1. detected_rotation_deg: 0, 90, 180 hoặc 270 theo chiều kim đồng hồ để đọc xuôi.
+2. student_name: họ tên tiếng Việt có dấu, Title Case (không IN HOA toàn bộ).
+3. dob: dd/mm/yyyy; cccd: giữ số nếu có; gender: Nam hoặc Nữ theo ô tick.
+4. phone: đọc kỹ 10 chữ số; raw_school_text: nguyên văn tên trường THPT.
+5. suggested_province từ [${meta.options.provinces.join(", ")}] nếu biết chắc, không chắc để trống.
+6. class_name: lớp (vd 12A8).
+7. checked_majors từ [${meta.options.majors.join(", ")}].
+8. scholarship từ [${meta.options.scholarships.join(", ")}].
+9. Bỏ qua tờ giấy note rời bên cạnh.`;
+
+  const markers = ["503", "429", "404", "service_unavailable", "unavailable", "high demand", "overloaded", "resource_exhausted", "too_many_requests", "not_found", "no longer available"];
+  let lastErr = "Không thể gọi Gemini API trực tiếp.";
+  for (const model of candidates) {
+    const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({
+        model,
+        system_instruction: "Bạn là chuyên gia nhập liệu tuyển sinh UMT. Tuyệt đối không bịa dữ liệu: ô nào trống hoặc quá mờ hãy để trống và đưa vào uncertain_fields.",
+        input: [
+          { type: "text", text: prompt },
+          { type: "image", data: b64, mime_type: mimeType || "image/jpeg" },
+        ],
+        response_format: { type: "text", mime_type: "application/json", schema },
+        store: false,
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const msg = data?.error?.message || `HTTP ${resp.status}`;
+      lastErr = `Error code: ${resp.status} - ${msg}`;
+      if (markers.some((m) => lastErr.toLowerCase().includes(m))) continue;
+      throw new Error(lastErr);
+    }
+    const steps = Array.isArray(data.steps) ? data.steps : [];
+    const text = steps
+      .filter((s) => s?.type === "model_output" && Array.isArray(s.content))
+      .flatMap((s) => s.content)
+      .filter((p) => p?.type === "text" && p.text)
+      .map((p) => p.text)
+      .join("");
+    if (!text) continue;
+    const rawJson = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] || text);
+    const normRes = await fetch("/api/normalize-json", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ raw_json: rawJson, settings }),
+    });
+    const normData = await normRes.json();
+    if (!normRes.ok) throw new Error(normData.detail || "Chuẩn hóa dữ liệu thất bại.");
+    if (model !== primaryModel) {
+      normData.handwriting_notes = `[Đã tự động chuyển sang model dự phòng: ${model}] ${normData.handwriting_notes || ""}`.trim();
+    }
+    normData.detected_rotation_deg = Number(rawJson.detected_rotation_deg || 0);
+    return normData;
+  }
+  throw new Error(lastErr);
+}
+
 window.UMTCloud = {
   LOCAL_BRIDGE_URL,
   idbPutImage,
@@ -385,4 +468,5 @@ window.UMTCloud = {
   buildEditableMsFormHtmlClient,
   checkLocalBridge,
   buildCsvBlob,
+  directBrowserGeminiOcr,
 };

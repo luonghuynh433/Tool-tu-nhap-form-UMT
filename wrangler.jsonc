@@ -5,5 +5,19 @@
   "assets": {
     "directory": "./public/",
     "binding": "ASSETS"
-  }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "GEMINI_PROXY_DO",
+        "class_name": "GeminiProxyDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["GeminiProxyDO"]
+    }
+  ]
 }
