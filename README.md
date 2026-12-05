@@ -60,3 +60,8 @@ Chạy file `start_app.bat` (nhấp đúp) hoặc chạy lệnh:
 .\.venv\Scripts\python.exe -m uvicorn src.umt_tool.web.app:app --host 127.0.0.1 --port 8765
 ```
 Sau đó mở trình duyệt tại `http://127.0.0.1:8765`.
+
+### Triển khai lên Cloudflare Workers (Tùy chọn dùng online)
+Repo đã có sẵn [wrangler.jsonc](wrangler.jsonc), thư mục tĩnh [public/](public/index.html) và [src/cloudflare/worker.js](src/cloudflare/worker.js):
+- Khi chạy trên Cloudflare (`npx wrangler deploy`), mọi ảnh chụp, hàng đợi và lịch sử thí sinh lưu cục bộ ngay trên trình duyệt của người dùng (không lưu PII lên máy chủ Cloudflare); gọi OCR qua Worker dùng `store=false` (cài Secret `GEMINI_API_KEY` trên Cloudflare hoặc nhập key trực tiếp trong Cài đặt).
+- Để bấm **Xác nhận & Gửi Form** tự động qua Playwright Edge/Chrome từ trang web Cloudflare, hãy bật song song `start_app.bat` trên máy Windows để làm cầu nối cục bộ (`127.0.0.1:8765`).

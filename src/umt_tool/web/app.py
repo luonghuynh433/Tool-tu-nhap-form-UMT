@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
@@ -16,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from .preview_page import render_filled_ms_form_html
 from ..config import (
+    PROJECT_ROOT,
     SCREENSHOTS_DIR,
     UPLOADS_DIR,
     ensure_data_dirs,
@@ -51,16 +53,27 @@ from ..storage import (
 )
 from ..validator import validate_record
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+PUBLIC_DIR = PROJECT_ROOT / "public"
+STATIC_DIR = PUBLIC_DIR / "static"
+INDEX_PATH = PUBLIC_DIR / "index.html"
 
 app = FastAPI(title="UMT Admission Auto-Entry Tool", version="0.1.0")
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 
 @app.middleware("http")
-async def _no_cache_ui_assets(request, call_next):
+async def _ui_headers_middleware(request, call_next):
     response = await call_next(request)
     if request.url.path == "/" or request.url.path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
+    if request.headers.get("access-control-request-private-network") == "true":
+        response.headers["Access-Control-Allow-Private-Network"] = "true"
     return response
 
 
@@ -126,13 +139,14 @@ def _serialize_item(item: QueueItem, submissions: list[dict] | None = None) -> d
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(INDEX_PATH)
 
 
 @app.get("/api/meta")
 def get_meta() -> dict[str, Any]:
     settings = load_settings()
     return {
+        "mode": "local",
         "form_title": MS_FORM_TITLE,
         "form_url": MS_FORM_URL,
         "today_vn": today_vn_str(),
@@ -547,3 +561,87 @@ def download_submissions_csv() -> StreamingResponse:
             "Content-Disposition": 'attachment; filename="umt_submissions.csv"',
         },
     )
+
+
+class BridgePayload(BaseModel):
+    record: AdmissionRecord
+    confirmed_by_user: bool = False
+    headless: bool = False
+    keep_open: bool = True
+
+
+@app.get("/api/bridge/status")
+def bridge_status() -> dict[str, Any]:
+    return {"ok": True, "mode": "local_playwright_bridge"}
+
+
+@app.post("/api/bridge/preview")
+def bridge_preview(body: BridgePayload) -> dict[str, Any]:
+    settings = load_settings()
+    channel = settings.browser_channel or "auto"
+    ready_event = threading.Event()
+    holder: dict[str, Any] = {}
+
+    def _runner() -> None:
+        try:
+            holder["result"] = fill_microsoft_form(
+                body.record,
+                submit=False,
+                approved_by_user=False,
+                headless=body.headless,
+                browser_channel=channel,
+                item_id="bridge",
+                keep_open_for_preview=body.keep_open and not body.headless,
+                on_preview_ready=ready_event,
+                preview_holder=holder,
+            )
+        except Exception as exc:
+            holder["error"] = str(exc)
+            ready_event.set()
+
+    threading.Thread(target=_runner, daemon=True).start()
+    if not ready_event.wait(timeout=55):
+        raise HTTPException(status_code=504, detail="Quá thời gian mở Microsoft Form.")
+    if "error" in holder:
+        raise HTTPException(status_code=500, detail=holder["error"])
+    res = holder.get("result")
+    return {
+        "success": bool(res and res.success),
+        "browser_used": res.browser_used if res else "",
+        "filled_fields": res.filled_fields if res else {},
+    }
+
+
+@app.post("/api/bridge/submit")
+def bridge_submit(body: BridgePayload) -> dict[str, Any]:
+    if not body.confirmed_by_user:
+        raise HTTPException(
+            status_code=400,
+            detail="Bị từ chối: Phải có xác nhận của người dùng trước khi gửi.",
+        )
+    subs = load_submissions()
+    report = validate_record(body.record, existing_submissions=subs)
+    if not report.is_valid_to_submit:
+        err_msgs = " | ".join(i.message for i in report.issues if i.level == "error")
+        raise HTTPException(status_code=400, detail=f"Dữ liệu chưa hợp lệ: {err_msgs}")
+
+    settings = load_settings()
+    channel = settings.browser_channel or "auto"
+    res = fill_microsoft_form(
+        body.record,
+        submit=True,
+        approved_by_user=True,
+        headless=body.headless,
+        browser_channel=channel,
+        item_id="bridge",
+    )
+    append_submission(
+        record=body.record,
+        screenshot_path=res.screenshot_path,
+        confirmation_text=res.confirmation_text,
+    )
+    return {
+        "success": res.success,
+        "confirmation_text": res.confirmation_text,
+        "browser_used": res.browser_used,
+    }

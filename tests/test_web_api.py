@@ -31,7 +31,22 @@ def test_upload_json_import_and_submit_gate(tmp_path, monkeypatch):
 
     meta = client.get("/api/meta")
     assert meta.status_code == 200
+    assert meta.json()["mode"] == "local"
     assert len(meta.json()["fields"]) == 15
+
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "UMT Nhập Liệu Tuyển Sinh 2027" in home.text
+
+    bridge_status = client.get("/api/bridge/status")
+    assert bridge_status.status_code == 200
+    assert bridge_status.json()["ok"] is True
+
+    bridge_blocked = client.post(
+        "/api/bridge/submit",
+        json={"record": {"student_name": "Phạm Văn Anh"}, "confirmed_by_user": False},
+    )
+    assert bridge_blocked.status_code == 400
 
     # Configure default CTV
     res_set = client.post(

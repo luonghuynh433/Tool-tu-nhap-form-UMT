@@ -44,7 +44,53 @@ const els = {
   jsonModal: document.getElementById("jsonModal"),
   historyModal: document.getElementById("historyModal"),
   previewModal: document.getElementById("previewModal"),
+  cloudSubmitModal: document.getElementById("cloudSubmitModal"),
 };
+
+function isCloudMode() {
+  return state.meta?.mode === "cloudflare";
+}
+
+function hasImage(item) {
+  return Boolean(item && (item.image_path || item.has_image));
+}
+
+function buildEmptyRecord() {
+  const s = state.meta.settings || {};
+  return {
+    entry_date: s.default_entry_date || state.meta.today_vn || "",
+    ctv_name: s.ctv_name || "",
+    student_name: "",
+    dob: "",
+    cccd: "",
+    gender: "",
+    phone: "",
+    email: "",
+    high_school: "",
+    province: s.default_province || "",
+    class_name: "",
+    major_1: "",
+    major_2: "",
+    major_3: "",
+    scholarship: "",
+  };
+}
+
+function revalidateCloudItem(item) {
+  const subs = UMTCloud.loadCfSubmissions();
+  item.validation = UMTCloud.validateRecordClient(
+    item.record,
+    state.meta,
+    item.inferred_fields,
+    item.uncertain_fields,
+    subs
+  );
+  return item;
+}
+
+function persistCloudQueue() {
+  UMTCloud.saveCfQueue(state.items);
+}
 
 async function api(url, options = {}) {
   const res = await fetch(url, options);
@@ -75,7 +121,8 @@ function renderSessionHeader() {
   const ctv = s.ctv_name ? s.ctv_name : "Chưa đặt CTV";
   const prov = s.default_province ? ` | ${s.default_province}` : "";
   const apiBadge = state.meta.has_api_key ? " | Gemini API ✓" : " | Chưa có API Key";
-  els.sessionPill.textContent = `CTV: ${ctv}${prov}${apiBadge}`;
+  const modeBadge = isCloudMode() ? " | Cloudflare Web" : "";
+  els.sessionPill.textContent = `CTV: ${ctv}${prov}${apiBadge}${modeBadge}`;
   els.msFormLink.href = state.meta.form_url;
 
   if (state.meta.has_api_key) {
@@ -117,15 +164,28 @@ function renderQueue() {
   }
 }
 
-function renderImageViewer(item) {
-  if (!item || !item.image_path) {
+async function renderImageViewer(item) {
+  if (!hasImage(item)) {
     els.previewImage.hidden = true;
     els.imageEmpty.hidden = false;
     return;
   }
   els.imageEmpty.hidden = true;
   els.previewImage.hidden = false;
-  els.previewImage.src = `/api/items/${item.id}/image?rot=${item.rotation_deg}&t=${Date.now()}`;
+  if (!isCloudMode()) {
+    els.previewImage.src = `/api/items/${item.id}/image?rot=${item.rotation_deg}&t=${Date.now()}`;
+  } else {
+    const rawDataUrl = await UMTCloud.idbGetImage(item.id);
+    if (state.activeId !== item.id) return;
+    if (!rawDataUrl) {
+      els.previewImage.hidden = true;
+      els.imageEmpty.hidden = false;
+      return;
+    }
+    const rotated = await UMTCloud.rotateDataUrl(rawDataUrl, item.rotation_deg || 0);
+    if (state.activeId !== item.id) return;
+    els.previewImage.src = rotated;
+  }
   els.previewImage.style.transform = `scale(${state.zoom})`;
   els.zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
 }
@@ -165,17 +225,32 @@ function openPreviewModal(item, browserUsed = "", filledFields = null) {
   const summaryEl = document.getElementById("previewModalSummary");
   const fieldsMap = filledFields || item.record || {};
   const filledCount = Object.values(fieldsMap).filter((v) => String(v || "").trim() !== "").length;
-  const browserText = browserUsed ? `trên trình duyệt <strong>${escapeHtml(browserUsed)}</strong>` : "trên trình duyệt Playwright";
+  const browserText = browserUsed
+    ? `trên trình duyệt <strong>${escapeHtml(browserUsed)}</strong>`
+    : isCloudMode()
+    ? "trên bản xem trước Web"
+    : "trên trình duyệt Playwright";
   summaryEl.innerHTML =
-    `Đã điền thử thành công <strong>${filledCount}/15 trường</strong> lên Microsoft Form thật ${browserText} <strong>(KHÔNG cho Submit)</strong>. ` +
+    `Đã điền thử <strong>${filledCount}/15 trường</strong> lên mẫu Microsoft Form ${browserText} <strong>(KHÔNG cho Submit)</strong>. ` +
     `Bạn có thể sửa trực tiếp trên form bên phải (tự lưu về bản nháp); nút Submit đã bị khóa để chống gửi nhầm.`;
 
   renderPreviewFieldsTable(item);
 
-  const webUrl = item.preview_web_url || `/api/items/${item.id}/preview-web`;
   const frameEl = document.getElementById("previewModalFrame");
-  frameEl.src = `${webUrl}?t=${Date.now()}`;
-  document.getElementById("previewOpenWebTabLink").href = webUrl;
+  const openFullBtn = document.getElementById("previewOpenWebTabLink");
+  if (!isCloudMode()) {
+    const webUrl = item.preview_web_url || `/api/items/${item.id}/preview-web`;
+    frameEl.removeAttribute("srcdoc");
+    frameEl.src = `${webUrl}?t=${Date.now()}`;
+    openFullBtn.href = webUrl;
+  } else {
+    const html = UMTCloud.buildEditableMsFormHtmlClient(item.record, state.meta);
+    frameEl.removeAttribute("src");
+    frameEl.srcdoc = html;
+    if (state._previewBlobUrl) URL.revokeObjectURL(state._previewBlobUrl);
+    state._previewBlobUrl = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    openFullBtn.href = state._previewBlobUrl;
+  }
   document.getElementById("previewOpenOriginalLink").href = state.meta.form_url;
   els.previewModal.showModal();
 }
@@ -184,7 +259,7 @@ function renderAlerts(item) {
   els.alertsArea.innerHTML = "";
   if (!item) return;
 
-  if (!state.meta.has_api_key && item.image_path && item.extraction_source === "manual") {
+  if (!state.meta.has_api_key && hasImage(item) && item.extraction_source === "manual") {
     const warn = document.createElement("div");
     warn.className = "alert alert-warning";
     warn.innerHTML = `
@@ -221,7 +296,7 @@ function renderAlerts(item) {
     div.textContent = `CẢNH BÁO TRÙNG LỊCH SỬ: Thí sinh '${d.student_name}' trùng ${d.matched_on.join("/")} (đã nộp lúc ${d.submitted_at}).`;
     els.alertsArea.appendChild(div);
   }
-  if (item.preview_screenshot_url) {
+  if (item.preview_screenshot_url || (isCloudMode() && item.status === "previewed")) {
     const div = document.createElement("div");
     div.className = "alert alert-info";
     div.innerHTML = `Đã điền thử lên Microsoft Form (chưa gửi). <button type="button" class="btn btn-sm btn-secondary" style="margin-left:8px;">Xem kết quả điền thử</button>`;
@@ -338,13 +413,14 @@ function collectFormRecord() {
 function updateGateButtons() {
   const item = activeItem();
   const hasItem = Boolean(item);
+  const itemHasImg = hasImage(item);
   els.btnSaveDraft.disabled = !hasItem;
   els.btnPreviewForm.disabled = !hasItem;
   els.btnDeleteItem.disabled = !hasItem;
   els.btnPasteJson.disabled = !hasItem;
-  els.btnRunOcr.disabled = !hasItem || !item?.image_path;
-  els.btnRotateLeft.disabled = !hasItem || !item?.image_path;
-  els.btnRotateRight.disabled = !hasItem || !item?.image_path;
+  els.btnRunOcr.disabled = !hasItem || !itemHasImg;
+  els.btnRotateLeft.disabled = !hasItem || !itemHasImg;
+  els.btnRotateRight.disabled = !hasItem || !itemHasImg;
 
   const canSubmit =
     hasItem &&
@@ -358,16 +434,28 @@ async function saveActiveEdits() {
   const item = activeItem();
   if (!item) return null;
   const record = collectFormRecord();
-  const data = await api(`/api/items/${item.id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ record }),
-  });
-  replaceItem(data.item);
+  if (!isCloudMode()) {
+    const data = await api(`/api/items/${item.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ record }),
+    });
+    replaceItem(data.item);
+    state.dirty = false;
+    renderActiveItem();
+    renderQueue();
+    return data.item;
+  }
+  item.record = { ...item.record, ...record };
+  item.inferred_fields = [];
+  item.uncertain_fields = [];
+  item.last_error = "";
+  revalidateCloudItem(item);
+  persistCloudQueue();
   state.dirty = false;
   renderActiveItem();
   renderQueue();
-  return data.item;
+  return item;
 }
 
 function replaceItem(updated) {
@@ -376,33 +464,114 @@ function replaceItem(updated) {
   else state.items.push(updated);
 }
 
+async function runCloudOcrForItem(item) {
+  const rawDataUrl = await UMTCloud.idbGetImage(item.id);
+  if (!rawDataUrl) throw new Error("Không tìm thấy ảnh trong bộ nhớ trình duyệt.");
+  const rotatedUrl = await UMTCloud.rotateDataUrl(rawDataUrl, item.rotation_deg || 0);
+  const b64 = rotatedUrl.split(",")[1] || "";
+  const s = state.meta.settings || {};
+  const data = await api("/api/ocr", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      image_base64: b64,
+      mime_type: "image/jpeg",
+      api_key: state._cfApiKey || "",
+      settings: s,
+    }),
+  });
+  item.record = data.record;
+  item.inferred_fields = data.inferred_fields || [];
+  item.uncertain_fields = data.uncertain_fields || [];
+  item.handwriting_notes = data.handwriting_notes || "";
+  item.rotation_deg = ((item.rotation_deg || 0) + (data.detected_rotation_deg || 0)) % 360;
+  item.extraction_source = "gemini_ocr";
+  item.last_error = "";
+  revalidateCloudItem(item);
+  return item;
+}
+
 async function handleFilesUpload(fileList) {
   if (!fileList || !fileList.length) return;
   els.actionStatus.textContent = `Đang tải ${fileList.length} ảnh lên...`;
-  const form = new FormData();
-  for (const f of fileList) form.append("files", f);
-  form.append("auto_ocr", els.chkAutoOcr.checked ? "true" : "false");
+  if (!isCloudMode()) {
+    const form = new FormData();
+    for (const f of fileList) form.append("files", f);
+    form.append("auto_ocr", els.chkAutoOcr.checked ? "true" : "false");
+
+    try {
+      const data = await api("/api/items/upload", { method: "POST", body: form });
+      for (const item of data.created) state.items.push(item);
+      if (data.created.length) {
+        state.activeId = data.created[0].id;
+        state.dirty = false;
+        els.chkHumanConfirmed.checked = false;
+      }
+      renderQueue();
+      renderActiveItem();
+      els.actionStatus.textContent = `Đã thêm ${data.created.length} phiếu. Hãy đối chiếu ảnh và xác nhận trước khi gửi.`;
+    } catch (err) {
+      els.actionStatus.textContent = `Lỗi tải ảnh: ${err.message}`;
+    }
+    return;
+  }
 
   try {
-    const data = await api("/api/items/upload", { method: "POST", body: form });
-    for (const item of data.created) state.items.push(item);
-    if (data.created.length) {
-      state.activeId = data.created[0].id;
+    const created = [];
+    for (const file of fileList) {
+      const id = (crypto.randomUUID ? crypto.randomUUID().replaceAll("-", "").slice(0, 12) : `${Date.now()}${Math.random().toString(16).slice(2, 6)}`);
+      const dataUrl = await UMTCloud.fileToJpegDataUrl(file);
+      await UMTCloud.idbPutImage(id, dataUrl);
+      const item = {
+        id,
+        created_at: new Date().toISOString(),
+        filename: file.name || "sheet.jpg",
+        image_path: "",
+        has_image: true,
+        rotation_deg: 0,
+        status: "pending_review",
+        extraction_source: "manual",
+        record: buildEmptyRecord(),
+        inferred_fields: [],
+        uncertain_fields: [],
+        handwriting_notes: "",
+        last_error: "",
+        submitted_at: "",
+      };
+      if (els.chkAutoOcr.checked && state.meta.has_api_key) {
+        try {
+          await runCloudOcrForItem(item);
+        } catch (ocrErr) {
+          item.last_error = `Lỗi OCR: ${ocrErr.message}`;
+        }
+      }
+      revalidateCloudItem(item);
+      state.items.push(item);
+      created.push(item);
+    }
+    persistCloudQueue();
+    if (created.length) {
+      state.activeId = created[0].id;
       state.dirty = false;
       els.chkHumanConfirmed.checked = false;
     }
     renderQueue();
     renderActiveItem();
-    els.actionStatus.textContent = `Đã thêm ${data.created.length} phiếu. Hãy đối chiếu ảnh và xác nhận trước khi gửi.`;
+    els.actionStatus.textContent = `Đã thêm ${created.length} phiếu trên trình duyệt. Hãy đối chiếu ảnh và xác nhận trước khi gửi.`;
   } catch (err) {
     els.actionStatus.textContent = `Lỗi tải ảnh: ${err.message}`;
   }
 }
 
 async function refreshHistoryCount() {
-  const data = await api("/api/submissions");
-  els.historyCount.textContent = String(data.submissions.length);
-  return data.submissions;
+  if (!isCloudMode()) {
+    const data = await api("/api/submissions");
+    els.historyCount.textContent = String(data.submissions.length);
+    return data.submissions;
+  }
+  const subs = UMTCloud.loadCfSubmissions().slice().reverse();
+  els.historyCount.textContent = String(subs.length);
+  return subs;
 }
 
 function escapeHtml(str) {
@@ -415,8 +584,17 @@ function escapeHtml(str) {
 
 async function init() {
   state.meta = await api("/api/meta");
-  const listData = await api("/api/items");
-  state.items = listData.items;
+  if (!isCloudMode()) {
+    const listData = await api("/api/items");
+    state.items = listData.items;
+  } else {
+    const cfSettings = UMTCloud.loadCfSettings(state.meta.settings);
+    state._cfApiKey = (cfSettings.api_key || "").trim();
+    delete cfSettings.api_key;
+    state.meta.settings = cfSettings;
+    state.meta.has_api_key = Boolean(state.meta.has_api_key || state._cfApiKey);
+    state.items = UMTCloud.loadCfQueue().map((item) => revalidateCloudItem(item));
+  }
   if (state.items.length) state.activeId = state.items[0].id;
 
   // Populate default province selector in settings modal
@@ -454,38 +632,58 @@ els.uploadBox.addEventListener("drop", (e) => {
 });
 
 els.btnNewManual.addEventListener("click", async () => {
-  const data = await api("/api/items/new-manual", { method: "POST" });
-  state.items.push(data.item);
-  state.activeId = data.item.id;
+  if (!isCloudMode()) {
+    const data = await api("/api/items/new-manual", { method: "POST" });
+    state.items.push(data.item);
+    state.activeId = data.item.id;
+  } else {
+    const id = (crypto.randomUUID ? crypto.randomUUID().replaceAll("-", "").slice(0, 12) : `${Date.now()}`);
+    const item = revalidateCloudItem({
+      id,
+      created_at: new Date().toISOString(),
+      filename: "Nhập thủ công / Dán JSON",
+      image_path: "",
+      has_image: false,
+      rotation_deg: 0,
+      status: "pending_review",
+      extraction_source: "manual",
+      record: buildEmptyRecord(),
+      inferred_fields: [],
+      uncertain_fields: [],
+      handwriting_notes: "",
+      last_error: "",
+      submitted_at: "",
+    });
+    state.items.push(item);
+    persistCloudQueue();
+    state.activeId = item.id;
+  }
   state.dirty = false;
   els.chkHumanConfirmed.checked = false;
   renderQueue();
   renderActiveItem();
 });
 
-els.btnRotateLeft.addEventListener("click", async () => {
+async function rotateActiveItem(delta) {
   const item = activeItem();
   if (!item) return;
-  const data = await api(`/api/items/${item.id}/rotate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ delta: -90 }),
-  });
-  replaceItem(data.item);
-  renderImageViewer(data.item);
-});
+  if (!isCloudMode()) {
+    const data = await api(`/api/items/${item.id}/rotate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ delta }),
+    });
+    replaceItem(data.item);
+    renderImageViewer(data.item);
+  } else {
+    item.rotation_deg = (((item.rotation_deg || 0) + delta) % 360 + 360) % 360;
+    persistCloudQueue();
+    await renderImageViewer(item);
+  }
+}
 
-els.btnRotateRight.addEventListener("click", async () => {
-  const item = activeItem();
-  if (!item) return;
-  const data = await api(`/api/items/${item.id}/rotate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ delta: 90 }),
-  });
-  replaceItem(data.item);
-  renderImageViewer(data.item);
-});
+els.btnRotateLeft.addEventListener("click", () => rotateActiveItem(-90));
+els.btnRotateRight.addEventListener("click", () => rotateActiveItem(90));
 
 els.btnZoomIn.addEventListener("click", () => {
   state.zoom = Math.min(2.6, +(state.zoom + 0.2).toFixed(2));
@@ -509,8 +707,13 @@ els.btnRunOcr.addEventListener("click", async () => {
   els.btnRunOcr.disabled = true;
   els.actionStatus.textContent = "Đang gọi AI Gemini đọc ảnh phiếu...";
   try {
-    const data = await api(`/api/items/${item.id}/ocr`, { method: "POST" });
-    replaceItem(data.item);
+    if (!isCloudMode()) {
+      const data = await api(`/api/items/${item.id}/ocr`, { method: "POST" });
+      replaceItem(data.item);
+    } else {
+      await runCloudOcrForItem(item);
+      persistCloudQueue();
+    }
     state.dirty = false;
     els.chkHumanConfirmed.checked = false;
     renderQueue();
@@ -518,6 +721,7 @@ els.btnRunOcr.addEventListener("click", async () => {
     els.actionStatus.textContent = "Đã đọc xong! Vui lòng kiểm tra các ô đánh dấu vàng/đỏ trước khi gửi.";
   } catch (err) {
     item.last_error = `Lỗi OCR: ${err.message}`;
+    if (isCloudMode()) persistCloudQueue();
     renderAlerts(item);
     els.alertsArea.scrollIntoView({ behavior: "smooth", block: "nearest" });
     els.actionStatus.textContent = `Lỗi OCR: ${err.message}`;
@@ -545,22 +749,71 @@ els.btnSaveDraft.addEventListener("click", async () => {
   }
 });
 
+function openCloudSubmitHelper(item) {
+  const wrap = document.getElementById("cloudCopyTable");
+  const rows = state.meta.fields.map((spec) => {
+    const val = item.record[spec.key] || "";
+    const copyBtn = val
+      ? `<button type="button" class="btn btn-sm btn-secondary" data-copy-val="${escapeHtml(val)}">Copy</button>`
+      : `<span class="muted small">Trống</span>`;
+    return `<tr>
+      <td>${escapeHtml(spec.display_label)}</td>
+      <td><strong>${escapeHtml(val || "—")}</strong></td>
+      <td>${copyBtn}</td>
+    </tr>`;
+  }).join("");
+  wrap.innerHTML = `<table><thead><tr><th>Trường MS Form</th><th>Giá trị đã kiểm tra</th><th>Sao chép</th></tr></thead><tbody>${rows}</tbody></table>`;
+  wrap.querySelectorAll("[data-copy-val]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(btn.dataset.copyVal);
+      btn.textContent = "Đã copy ✓";
+      setTimeout(() => { btn.textContent = "Copy"; }, 1200);
+    });
+  });
+  document.getElementById("cloudOpenMsFormLink").href = state.meta.form_url;
+  els.cloudSubmitModal.showModal();
+}
+
 els.btnPreviewForm.addEventListener("click", async () => {
   try {
     const item = state.dirty ? await saveActiveEdits() : activeItem();
     if (!item) return;
     els.btnPreviewForm.disabled = true;
-    els.actionStatus.textContent = "Đang mở trình duyệt và điền thử lên Microsoft Form (KHÔNG bấm Submit)...";
-    const data = await api(`/api/items/${item.id}/preview`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ headless: false, keep_open: true }),
-    });
-    replaceItem(data.item);
-    renderQueue();
-    renderActiveItem();
-    els.actionStatus.textContent = `Đã điền thử trên ${data.browser_used} (chưa bấm Submit).`;
-    openPreviewModal(data.item, data.browser_used, data.filled_fields);
+    if (!isCloudMode()) {
+      els.actionStatus.textContent = "Đang mở trình duyệt và điền thử lên Microsoft Form (KHÔNG bấm Submit)...";
+      const data = await api(`/api/items/${item.id}/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ headless: false, keep_open: true }),
+      });
+      replaceItem(data.item);
+      renderQueue();
+      renderActiveItem();
+      els.actionStatus.textContent = `Đã điền thử trên ${data.browser_used} (chưa bấm Submit).`;
+      openPreviewModal(data.item, data.browser_used, data.filled_fields);
+    } else {
+      let bridgeBrowser = "";
+      let filledMap = null;
+      if (await UMTCloud.checkLocalBridge()) {
+        els.actionStatus.textContent = "Đã kết nối cầu nối cục bộ — đang điền thử lên Microsoft Form...";
+        const bData = await api(`${UMTCloud.LOCAL_BRIDGE_URL}/api/bridge/preview`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ record: item.record, headless: false, keep_open: true }),
+        });
+        bridgeBrowser = bData.browser_used || "msedge";
+        filledMap = bData.filled_fields || null;
+      }
+      item.status = "previewed";
+      item.last_error = "";
+      persistCloudQueue();
+      renderQueue();
+      renderActiveItem();
+      els.actionStatus.textContent = bridgeBrowser
+        ? `Đã điền thử qua cầu nối cục bộ (${bridgeBrowser}) — chưa bấm Submit.`
+        : "Đã mở bản xem trước Microsoft Form (chỉnh sửa trực tiếp — không cho Submit).";
+      openPreviewModal(item, bridgeBrowser, filledMap);
+    }
   } catch (err) {
     const item = activeItem();
     if (item) {
@@ -577,34 +830,87 @@ els.btnSubmitForm.addEventListener("click", async () => {
   const item = activeItem();
   if (!item || !els.chkHumanConfirmed.checked) return;
   const student = item.record.student_name || "(Chưa rõ tên)";
-  if (!confirm(`Xác nhận gửi thông tin thí sinh "${student}" lên Microsoft Form chính thức?`)) {
+  if (!isCloudMode()) {
+    if (!confirm(`Xác nhận gửi thông tin thí sinh "${student}" lên Microsoft Form chính thức?`)) {
+      return;
+    }
+    els.btnSubmitForm.disabled = true;
+    els.actionStatus.textContent = "Đang mở trình duyệt, điền form và gửi...";
+    try {
+      const data = await api(`/api/items/${item.id}/submit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmed_by_user: true, headless: false }),
+      });
+      replaceItem(data.item);
+      els.chkHumanConfirmed.checked = false;
+      renderQueue();
+      renderActiveItem();
+      await refreshHistoryCount();
+      els.actionStatus.textContent = `Đã gửi thành công! (${data.confirmation_text})`;
+    } catch (err) {
+      els.actionStatus.textContent = `Gửi thất bại: ${err.message}`;
+      updateGateButtons();
+    }
     return;
   }
-  els.btnSubmitForm.disabled = true;
-  els.actionStatus.textContent = "Đang mở trình duyệt, điền form và gửi...";
-  try {
-    const data = await api(`/api/items/${item.id}/submit`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ confirmed_by_user: true, headless: false }),
-    });
-    replaceItem(data.item);
-    els.chkHumanConfirmed.checked = false;
-    renderQueue();
-    renderActiveItem();
-    await refreshHistoryCount();
-    els.actionStatus.textContent = `Đã gửi thành công! (${data.confirmation_text})`;
-  } catch (err) {
-    els.actionStatus.textContent = `Gửi thất bại: ${err.message}`;
-    updateGateButtons();
+
+  // Cloudflare mode: use local Playwright bridge if running, otherwise show copy helper modal
+  if (await UMTCloud.checkLocalBridge()) {
+    if (!confirm(`Xác nhận gửi thông tin thí sinh "${student}" lên Microsoft Form qua cầu nối cục bộ?`)) {
+      return;
+    }
+    els.btnSubmitForm.disabled = true;
+    els.actionStatus.textContent = "Đang gửi qua cầu nối Playwright cục bộ...";
+    try {
+      const bData = await api(`${UMTCloud.LOCAL_BRIDGE_URL}/api/bridge/submit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ record: item.record, confirmed_by_user: true, headless: false }),
+      });
+      item.status = "submitted";
+      item.submitted_at = new Date().toISOString();
+      UMTCloud.appendCfSubmission({ submitted_at: item.submitted_at, item_id: item.id, record: item.record });
+      persistCloudQueue();
+      els.chkHumanConfirmed.checked = false;
+      renderQueue();
+      renderActiveItem();
+      await refreshHistoryCount();
+      els.actionStatus.textContent = `Đã gửi thành công qua cầu nối cục bộ! (${bData.confirmation_text})`;
+    } catch (err) {
+      els.actionStatus.textContent = `Gửi thất bại: ${err.message}`;
+      updateGateButtons();
+    }
+  } else {
+    openCloudSubmitHelper(item);
   }
+});
+
+document.getElementById("btnCloudMarkSubmitted").addEventListener("click", async () => {
+  const item = activeItem();
+  if (!item) return;
+  item.status = "submitted";
+  item.submitted_at = new Date().toISOString();
+  UMTCloud.appendCfSubmission({ submitted_at: item.submitted_at, item_id: item.id, record: item.record });
+  persistCloudQueue();
+  els.chkHumanConfirmed.checked = false;
+  els.cloudSubmitModal.close();
+  renderQueue();
+  renderActiveItem();
+  await refreshHistoryCount();
+  els.actionStatus.textContent = "Đã ghi nhận phiếu vào lịch sử trình duyệt.";
 });
 
 els.btnDeleteItem.addEventListener("click", async () => {
   const item = activeItem();
   if (!item || !confirm("Xóa phiếu này khỏi danh sách chờ?")) return;
-  await api(`/api/items/${item.id}`, { method: "DELETE" });
+  if (!isCloudMode()) {
+    await api(`/api/items/${item.id}`, { method: "DELETE" });
+  } else {
+    await UMTCloud.idbDeleteImage(item.id).catch(() => {});
+  }
   state.items = state.items.filter((i) => i.id !== item.id);
+  if (isCloudMode()) persistCloudQueue();
   state.activeId = state.items.length ? state.items[0].id : null;
   state.dirty = false;
   els.chkHumanConfirmed.checked = false;
@@ -622,12 +928,28 @@ document.getElementById("btnApplyJson").addEventListener("click", async () => {
   if (!item) return;
   const raw = document.getElementById("jsonInputArea").value;
   try {
-    const data = await api(`/api/items/${item.id}/import-json`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ raw_json: raw }),
-    });
-    replaceItem(data.item);
+    if (!isCloudMode()) {
+      const data = await api(`/api/items/${item.id}/import-json`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ raw_json: raw }),
+      });
+      replaceItem(data.item);
+    } else {
+      const data = await api("/api/normalize-json", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ raw_json: raw, settings: state.meta.settings }),
+      });
+      item.record = data.record;
+      item.inferred_fields = data.inferred_fields || [];
+      item.uncertain_fields = data.uncertain_fields || [];
+      if (data.handwriting_notes) item.handwriting_notes = data.handwriting_notes;
+      item.extraction_source = "json_import";
+      item.last_error = "";
+      revalidateCloudItem(item);
+      persistCloudQueue();
+    }
     state.dirty = false;
     els.chkHumanConfirmed.checked = false;
     els.jsonModal.close();
@@ -650,18 +972,36 @@ document.getElementById("btnSaveSettings").addEventListener("click", async () =>
     browser_channel: document.getElementById("setBrowser").value,
   };
   const keyVal = document.getElementById("setApiKey").value.trim();
-  if (keyVal) payload.gemini_api_key = keyVal;
-
-  const data = await api("/api/settings", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  state.meta.settings = data.settings;
-  state.meta.has_api_key = data.has_api_key;
+  if (!isCloudMode()) {
+    if (keyVal) payload.gemini_api_key = keyVal;
+    const data = await api("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    state.meta.settings = data.settings;
+    state.meta.has_api_key = data.has_api_key;
+  } else {
+    if (keyVal) state._cfApiKey = keyVal;
+    UMTCloud.saveCfSettings({ ...payload, api_key: state._cfApiKey || "" });
+    state.meta.settings = payload;
+    state.meta.has_api_key = Boolean(state.meta.has_api_key || state._cfApiKey);
+  }
   renderSessionHeader();
   renderActiveItem();
   els.settingsModal.close();
+});
+
+document.getElementById("btnExportCsv").addEventListener("click", (e) => {
+  if (!isCloudMode()) return;
+  e.preventDefault();
+  const blob = UMTCloud.buildCsvBlob(UMTCloud.loadCfSubmissions(), state.meta);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "umt_submissions.csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
 els.btnHistory.addEventListener("click", async () => {
@@ -701,17 +1041,33 @@ document.querySelectorAll("[data-close-modal]").forEach((btn) => {
 });
 
 window.addEventListener("message", (event) => {
-  if (event.origin !== window.location.origin) return;
   const msg = event.data;
-  if (!msg || msg.type !== "umt-preview-saved" || !msg.item) return;
-  replaceItem(msg.item);
-  if (msg.item.id === state.activeId) {
+  if (!msg) return;
+  if (msg.type === "umt-preview-saved" && event.origin === window.location.origin && msg.item) {
+    replaceItem(msg.item);
+    if (msg.item.id === state.activeId) {
+      state.dirty = false;
+      els.chkHumanConfirmed.checked = false;
+      renderQueue();
+      renderActiveItem();
+      if (els.previewModal.open) {
+        renderPreviewFieldsTable(msg.item);
+      }
+    }
+  } else if (msg.type === "umt-preview-saved-local" && isCloudMode() && msg.record) {
+    const item = activeItem();
+    if (!item) return;
+    item.record = { ...item.record, ...msg.record };
+    item.inferred_fields = [];
+    item.uncertain_fields = [];
+    revalidateCloudItem(item);
+    persistCloudQueue();
     state.dirty = false;
     els.chkHumanConfirmed.checked = false;
     renderQueue();
     renderActiveItem();
     if (els.previewModal.open) {
-      renderPreviewFieldsTable(msg.item);
+      renderPreviewFieldsTable(item);
     }
   }
 });

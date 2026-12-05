@@ -15,7 +15,7 @@ screenshots/
 *.webp
 *.heic
 
-# Python / Node / Test caches
+# Python / Node / Cloudflare / Test caches
 .venv/
 venv/
 __pycache__/
@@ -24,3 +24,5 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 node_modules/
+.wrangler/
+.wrangler-test/

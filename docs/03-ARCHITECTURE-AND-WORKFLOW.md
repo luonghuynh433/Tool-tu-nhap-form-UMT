@@ -39,6 +39,8 @@ d:\Nhap-Data\
 │   ├── 03-ARCHITECTURE-AND-WORKFLOW.md
 │   └── 04-SECURITY-AND-COMPLIANCE.md
 ├── src/
+│   ├── cloudflare/
+│   │   └── worker.js               # Cloudflare Worker stateless (/api/meta, /api/ocr, /api/normalize-json)
 │   └── umt_tool/
 │       ├── __init__.py
 │       ├── config.py               # Cấu hình phiên (CTV mặc định, ngày, tỉnh mặc định, .env)
@@ -50,11 +52,17 @@ d:\Nhap-Data\
 │       ├── storage.py              # Lưu hồ sơ chờ duyệt, lịch sử đã gửi JSONL, xuất CSV
 │       ├── cli.py                  # CLI dùng cho terminal hoặc Antigravity Skill
 │       └── web/
-│           ├── app.py              # FastAPI backend + API endpoints
-│           └── static/
-│               ├── index.html      # Giao diện kiểm tra song song Ảnh <-> 15 trường form
-│               ├── app.js          # Xoay/zoom ảnh, hàng đợi batch, xác nhận trước khi gửi
-│               └── styles.css      # Giao diện sạch, dễ đọc trên laptop/desktop
+│           ├── __init__.py
+│           ├── __main__.py         # Launcher mở trình duyệt khi cổng 8765 sẵn sàng
+│           ├── app.py              # FastAPI backend + cầu nối cục bộ cho Cloudflare Web
+│           └── preview_page.py     # Render trang xem trước Microsoft Form có thể sửa (khóa Submit)
+├── public/                         # Tài nguyên tĩnh dùng chung cho FastAPI & Cloudflare Workers
+│   ├── index.html
+│   └── static/
+│       ├── app.js
+│       ├── cloud_helpers.js
+│       └── styles.css
+├── wrangler.jsonc                  # Cấu hình triển khai Cloudflare Workers + Static Assets
 ├── tests/                          # Unit tests & kiểm thử an toàn (không gửi form thật)
 ├── data/                           # (Gitignored) ảnh đã upload, hàng đợi, lịch sử & screenshots
 ├── requirements.txt

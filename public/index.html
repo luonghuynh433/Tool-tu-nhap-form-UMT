@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>UMT Nhập Liệu Tuyển Sinh 2027</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261205_4" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261205_5" />
 </head>
 <body>
   <header class="topbar">
@@ -181,7 +181,7 @@
       <div class="modal-header">
         <h3>Lịch sử các phiếu đã gửi thành công</h3>
         <div class="header-tools">
-          <a class="btn btn-sm btn-primary" href="/api/submissions/export.csv">Xuất file CSV (Excel)</a>
+          <a class="btn btn-sm btn-primary" id="btnExportCsv" href="/api/submissions/export.csv">Xuất file CSV (Excel)</a>
           <button type="button" class="btn btn-sm" data-close-modal="historyModal">✕</button>
         </div>
       </div>
@@ -224,6 +224,30 @@
     </div>
   </dialog>
 
-  <script src="/static/app.js?v=20261205_4"></script>
+  <!-- Cloud Submit Helper Modal (when deployed on Cloudflare without local Playwright bridge) -->
+  <dialog id="cloudSubmitModal" class="modal modal-wide">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Gửi Microsoft Form từ bản Web Cloudflare</h3>
+        <button type="button" class="btn btn-sm" data-close-modal="cloudSubmitModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="alert alert-warning">
+          <strong>Lưu ý kiến trúc bảo mật:</strong> Bản web chạy trên Cloudflare Workers không thể tự mở trình duyệt Microsoft Edge trên máy bạn để bấm Submit tự động.
+          Nếu bạn muốn bấm 1 nút điền &amp; gửi hoàn toàn tự động, hãy chạy <code>start_app.bat</code> trên máy Windows (web Cloudflare sẽ tự kết nối cầu nối cục bộ <code>127.0.0.1:8765</code>).
+          Hoặc dùng bảng <strong>Copy nhanh từng trường</strong> bên dưới để dán sang Microsoft Form rồi bấm lưu lịch sử:
+        </div>
+        <div id="cloudCopyTable" class="history-wrap"></div>
+      </div>
+      <div class="modal-footer">
+        <a class="btn btn-secondary" id="cloudOpenMsFormLink" href="#" target="_blank" rel="noopener">Mở Microsoft Form thật để dán</a>
+        <button type="button" class="btn btn-success" id="btnCloudMarkSubmitted">Tôi đã tự nộp xong trên MS Form → Lưu vào Lịch sử</button>
+        <button type="button" class="btn btn-primary" data-close-modal="cloudSubmitModal">Đóng</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/static/cloud_helpers.js?v=20261205_5"></script>
+  <script src="/static/app.js?v=20261205_5"></script>
 </body>
 </html>
